@@ -7,7 +7,7 @@ def get_db():
     return mysql.connector.connect(
         host="localhost",
         user="root",
-        password="Eeshanye@267",
+        password="Gokul@789",
         database="mini_ott"
     )
 
@@ -15,27 +15,57 @@ def get_db():
 def index():
     return render_template("index.html")
 
-# READ: Fetch all movies + User's Watchlist using JOIN
 @app.route("/api/data/<int:user_id>")
 def get_data(user_id):
     db = get_db()
     cur = db.cursor(dictionary=True)
-    
+
+    cur.execute("SELECT * FROM Users")
+    users = cur.fetchall()
+
     cur.execute("SELECT * FROM Content")
     movies = cur.fetchall()
-    
+
+    # 1. INNER JOIN: User Watchlist
     cur.execute("""
-        SELECT w.watch_id, c.title, c.language, w.rating 
-        FROM Watchlist w 
-        JOIN Content c ON w.content_id = c.content_id 
+        SELECT w.watch_id, c.title, c.language, w.rating
+        FROM Watchlist w
+        JOIN Content c ON w.content_id = c.content_id
         WHERE w.user_id = %s
     """, (user_id,))
     watchlist = cur.fetchall()
-    
-    db.close()
-    return jsonify({"movies": movies, "watchlist": watchlist})
 
-# CREATE: Insert into Watchlist
+    # 2. NESTED SUBQUERY: Unwatched Recommendations
+    cur.execute("""
+        SELECT content_id, title, language, is_premium
+        FROM Content
+        WHERE content_id NOT IN (
+            SELECT content_id FROM Watchlist WHERE user_id = %s
+        )
+    """, (user_id,))
+    recommended = cur.fetchall()
+
+    # 3. AGGREGATE + GROUP BY + HAVING: Top-Rated Trending Hits
+    cur.execute("""
+        SELECT c.title, c.language, COUNT(w.watch_id) AS total_views, ROUND(AVG(w.rating), 1) AS avg_rating
+        FROM Content c
+        JOIN Watchlist w ON c.content_id = w.content_id
+        GROUP BY c.content_id, c.title, c.language
+        HAVING AVG(w.rating) >= 4.0
+        ORDER BY avg_rating DESC, total_views DESC
+    """)
+    trending = cur.fetchall()
+
+    db.close()
+    return jsonify({
+        "users": users,
+        "movies": movies,
+        "watchlist": watchlist,
+        "recommended": recommended,
+        "trending": trending
+    })
+
+# 4. INSERT + BEFORE INSERT TRIGGER
 @app.route("/api/watch", methods=["POST"])
 def add_watch():
     d = request.json
@@ -53,7 +83,22 @@ def add_watch():
     finally:
         db.close()
 
-# DELETE: Remove from Watchlist
+# 5. STORED PROCEDURE CALL
+@app.route("/api/upgrade", methods=["POST"])
+def upgrade_plan():
+    d = request.json
+    db = get_db()
+    cur = db.cursor()
+    try:
+        cur.callproc("upgrade_user_plan", [d["user_id"], d["new_plan"]])
+        db.commit()
+        return jsonify({"status": f"Upgraded to {d['new_plan']}"})
+    except mysql.connector.Error as err:
+        return jsonify({"error": err.msg}), 400
+    finally:
+        db.close()
+
+# DELETE
 @app.route("/api/watch/<int:watch_id>", methods=["DELETE"])
 def delete_watch(watch_id):
     db = get_db()
