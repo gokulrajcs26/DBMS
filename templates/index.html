@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Mini JioHotstar — DBMS Micro Project</title>
+    <style>
+        body { background: #111; color: #fff; font-family: Arial, sans-serif; max-width: 850px; margin: auto; padding: 20px; }
+        .card { background: #1a1a1a; padding: 14px; border-radius: 8px; margin-bottom: 16px; border: 1px solid #2c2c2c; }
+        .row { display: flex; justify-content: space-between; align-items: center; background: #222; padding: 10px 12px; margin: 8px 0; border-radius: 6px; }
+        input, select { padding: 6px 8px; font-size: 14px; border-radius: 4px; border: 1px solid #444; background: #2a2a2a; color: #fff; }
+        button { background: #0072d2; color: white; border: none; padding: 6px 12px; border-radius: 4px; cursor: pointer; font-weight: bold; }
+        button:hover { opacity: 0.9; }
+        .proc { background: #2e7d32; }
+        .del { background: #d93025; margin-left: 6px; }
+        .tag { background: #e5a93c; color: #000; font-size: 11px; font-weight: bold; padding: 2px 6px; border-radius: 3px; margin-left: 6px; }
+        .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+        h3 { margin-top: 0; color: #4da3ff; }
+    </style>
+</head>
+<body>
+    <h2>Mini JioHotstar — OTT Streaming Platform Database</h2>
+
+    <!-- User Switcher, Stored Procedure Plan Upgrade & User CRUD -->
+    <div class="card">
+        <h3>User Profile & Subscription Management</h3>
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:10px;">
+            <div>
+                <label><b>Active User:</b> </label>
+                <select id="userSelect" onchange="loadAll()"></select>
+                <button class="del" onclick="deleteCurrentUser()">Delete User</button>
+            </div>
+            <div>
+                <label><b>Stored Procedure:</b> </label>
+                <select id="upgradeSelect">
+                    <option value="Free">Free</option>
+                    <option value="VIP">VIP</option>
+                    <option value="Premium">Premium</option>
+                </select>
+                <button class="proc" onclick="upgradePlan()">Change Plan</button>
+            </div>
+        </div>
+        <hr style="border-color:#2c2c2c;">
+        <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:10px;">
+            <label><b>New Subscriber:</b> </label>
+            <input type="text" id="newUserName" placeholder="Enter user name" style="flex:1;">
+            <select id="newUserPlan">
+                <option value="Free">Free</option>
+                <option value="VIP">VIP</option>
+                <option value="Premium">Premium</option>
+            </select>
+            <button onclick="addUser()">+ Add User</button>
+        </div>
+    </div>
+
+    <!-- Add New Content (Movie) Form -->
+    <div class="card">
+        <h3>Catalog Management (Add Content)</h3>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <input type="text" id="newTitle" placeholder="Movie / Show Title" style="flex:1;">
+            <input type="text" id="newLang" placeholder="Language (e.g., Kannada)" size="16">
+            <select id="newPrem">
+                <option value="0">Free Content</option>
+                <option value="1">VIP / Premium</option>
+            </select>
+            <button onclick="addContent()">+ Add Movie</button>
+        </div>
+    </div>
+
+    <!-- Available Content Catalog -->
+    <div class="card">
+        <h3>Available Streaming Content</h3>
+        <div id="movies"></div>
+    </div>
+
+    <!-- Live Watchlist & Subquery Recommendations -->
+    <div class="grid">
+        <div class="card">
+            <h3>User Watchlist (INNER JOIN)</h3>
+            <div id="watchlist"></div>
+        </div>
+        <div class="card">
+            <h3>Recommended For You (NOT IN Subquery)</h3>
+            <div id="recommended"></div>
+        </div>
+    </div>
+
+    <!-- Group By + Having Trending Hits -->
+    <div class="card">
+        <h3>Top-Rated Trending Hits (GROUP BY + HAVING AVG &ge; 4.0)</h3>
+        <div id="trending"></div>
+    </div>
+
+    <script>
+        let currentUserId = 1;
+
+        async function loadAll() {
+            const sel = document.getElementById('userSelect');
+            if (sel.value) currentUserId = parseInt(sel.value);
+
+            const res = await fetch(`/api/data/${currentUserId}`);
+            const data = await res.json();
+            currentUserId = data.active_user_id;
+
+            // Populate Users Dropdown
+            sel.innerHTML = data.users.map(u => `
+                <option value="${u.user_id}" ${u.user_id === currentUserId ? 'selected' : ''}>
+                    ${u.name} (${u.plan_type})
+                </option>
+            `).join('');
+
+            // Sync Stored Procedure Dropdown with Active User's Plan
+            const activeUser = data.users.find(u => u.user_id === currentUserId);
+            if (activeUser) document.getElementById('upgradeSelect').value = activeUser.plan_type;
+
+            // Populate Movies Catalog
+            document.getElementById('movies').innerHTML = data.movies.map(m => `
+                <div class="row">
+                    <span><b>${m.title}</b> (${m.language}) ${m.is_premium ? '<span class="tag">VIP</span>' : ''}</span>
+                    <div>
+                        <select id="rate-${m.content_id}">
+                            <option value="5">5★</option>
+                            <option value="4">4★</option>
+                            <option value="3">3★</option>
+                            <option value="2">2★</option>
+                            <option value="1">1★</option>
+                        </select>
+                        <button onclick="addWatch(${m.content_id})">+ Watch</button>
+                        <button class="del" onclick="deleteContent(${m.content_id})">Delete</button>
+                    </div>
+                </div>
+            `).join('');
+
+            // Populate Watchlist
+            document.getElementById('watchlist').innerHTML = data.watchlist.length
+                ? data.watchlist.map(w => `
+                    <div class="row">
+                        <span><b>${w.title}</b> (${w.language}) — ${w.rating}★</span>
+                        <button class="del" onclick="removeWatch(${w.watch_id})">Remove</button>
+                    </div>
+                `).join('')
+                : '<p style="color:#888;">No movies watched yet.</p>';
+
+            // Populate Recommendations
+            document.getElementById('recommended').innerHTML = data.recommended.length
+                ? data.recommended.map(r => `
+                    <div class="row">
+                        <span><b>${r.title}</b> (${r.language}) ${r.is_premium ? '<span class="tag">VIP</span>' : ''}</span>
+                    </div>
+                `).join('')
+                : '<p style="color:#888;">All catalog titles watched!</p>';
+
+            // Populate Trending Hits
+            document.getElementById('trending').innerHTML = data.trending.length
+                ? data.trending.map(t => `
+                    <div class="row">
+                        <span><b>${t.title}</b> (${t.language})</span>
+                        <span>Views: <b>${t.total_views}</b> | Avg Rating: <b>${t.avg_rating}★</b></span>
+                    </div>
+                `).join('')
+                : '<p style="color:#888;">No titles rated 4.0★ or higher yet.</p>';
+        }
+
+        async function addUser() {
+            const name = document.getElementById('newUserName').value.trim();
+            const plan_type = document.getElementById('newUserPlan').value;
+            if (!name) return alert("Enter a user name!");
+            await fetch('/api/users', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({ name, plan_type })
+            });
+            document.getElementById('newUserName').value = '';
+            loadAll();
+        }
+
+        async function upgradePlan() {
+            const uid = parseInt(document.getElementById('userSelect').value);
+            const new_plan = document.getElementById('upgradeSelect').value;
+            const res = await fetch('/api/upgrade', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({ user_id: uid, new_plan })
+            });
+            const data = await res.json();
+            alert(data.status || data.error);
+            loadAll();
+        }
+
+        async function deleteCurrentUser() {
+            const uid = document.getElementById('userSelect').value;
+            if (!uid) return;
+            await fetch(`/api/users/${uid}`, { method: 'DELETE' });
+            currentUserId = 0;
+            loadAll();
+        }
+
+        async function addContent() {
+            const title = document.getElementById('newTitle').value.trim();
+            const language = document.getElementById('newLang').value.trim();
+            const is_premium = parseInt(document.getElementById('newPrem').value);
+            if (!title || !language) return alert("Enter both title and language!");
+            await fetch('/api/content', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({ title, language, is_premium })
+            });
+            document.getElementById('newTitle').value = '';
+            document.getElementById('newLang').value = '';
+            loadAll();
+        }
+
+        async function deleteContent(cid) {
+            await fetch(`/api/content/${cid}`, { method: 'DELETE' });
+            loadAll();
+        }
+
+        async function addWatch(cid) {
+            const uid = parseInt(document.getElementById('userSelect').value);
+            const rating = parseInt(document.getElementById(`rate-${cid}`).value);
+            const res = await fetch('/api/watch', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({ user_id: uid, content_id: cid, rating })
+            });
+            const data = await res.json();
+            if (!res.ok) alert(data.error);
+            loadAll();
+        }
+
+        async function removeWatch(wid) {
+            await fetch(`/api/watch/${wid}`, { method: 'DELETE' });
+            loadAll();
+        }
+
+        loadAll();
+    </script>
+</body>
+</html>
