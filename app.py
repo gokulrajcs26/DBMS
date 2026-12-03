@@ -8,7 +8,7 @@ def get_db():
         host="localhost",
         user="root",
         password="Gokul@789",
-        database="mini_ott"
+        database="mini_ott_v2"
     )
 
 @app.route("/")
@@ -26,19 +26,17 @@ def get_data(user_id):
     cur.execute("SELECT * FROM Content")
     movies = cur.fetchall()
 
-    # Fallback if active user was deleted
     active_uid = user_id if any(u["user_id"] == user_id for u in users) else (users[0]["user_id"] if users else 0)
 
-    # 1. INNER JOIN: User Watchlist
+    # Include c.content_id so frontend knows which cards have been watched
     cur.execute("""
-        SELECT w.watch_id, c.title, c.language, w.rating
+        SELECT w.watch_id, c.content_id, c.title, c.language, w.rating
         FROM Watchlist w
         JOIN Content c ON w.content_id = c.content_id
         WHERE w.user_id = %s
     """, (active_uid,))
     watchlist = cur.fetchall()
 
-    # 2. NESTED SUBQUERY: Unwatched Recommendations
     cur.execute("""
         SELECT content_id, title, language, is_premium
         FROM Content
@@ -48,7 +46,6 @@ def get_data(user_id):
     """, (active_uid,))
     recommended = cur.fetchall()
 
-    # 3. AGGREGATE + GROUP BY + HAVING: Top-Rated Trending Hits
     cur.execute("""
         SELECT c.title, c.language, COUNT(w.watch_id) AS total_views, ROUND(AVG(w.rating), 1) AS avg_rating
         FROM Content c
@@ -69,7 +66,6 @@ def get_data(user_id):
         "trending": trending
     })
 
-# --- USER CRUD (Add, Upgrade via Stored Procedure, Delete) ---
 @app.route("/api/users", methods=["POST"])
 def add_user():
     d = request.json
@@ -78,7 +74,38 @@ def add_user():
     cur.execute("INSERT INTO Users (name, plan_type) VALUES (%s, %s)", (d["name"], d["plan_type"]))
     db.commit()
     db.close()
-    return jsonify({"status": "User Added"})
+    return jsonify({"status": "Subscriber added!"})
+
+@app.route("/api/users/<int:user_id>", methods=["DELETE"])
+def delete_user(user_id):
+    db = get_db()
+    cur = db.cursor()
+    cur.execute("DELETE FROM Users WHERE user_id = %s", (user_id,))
+    db.commit()
+    db.close()
+    return jsonify({"status": "Subscriber deleted!"})
+
+@app.route("/api/content", methods=["POST"])
+def add_content():
+    d = request.json
+    db = get_db()
+    cur = db.cursor()
+    cur.execute(
+        "INSERT INTO Content (title, language, is_premium) VALUES (%s, %s, %s)",
+        (d["title"], d["language"], bool(d["is_premium"]))
+    )
+    db.commit()
+    db.close()
+    return jsonify({"status": "Content published!"})
+
+@app.route("/api/content/<int:content_id>", methods=["DELETE"])
+def delete_content(content_id):
+    db = get_db()
+    cur = db.cursor()
+    cur.execute("DELETE FROM Content WHERE content_id = %s", (content_id,))
+    db.commit()
+    db.close()
+    return jsonify({"status": "Content deleted!"})
 
 @app.route("/api/upgrade", methods=["POST"])
 def upgrade_plan():
@@ -94,51 +121,36 @@ def upgrade_plan():
     finally:
         db.close()
 
-@app.route("/api/users/<int:user_id>", methods=["DELETE"])
-def delete_user(user_id):
-    db = get_db()
-    cur = db.cursor()
-    cur.execute("DELETE FROM Users WHERE user_id = %s", (user_id,))
-    db.commit()
-    db.close()
-    return jsonify({"status": "User Deleted"})
-
-# --- CONTENT CRUD (Add & Delete Movie) ---
-@app.route("/api/content", methods=["POST"])
-def add_content():
+@app.route("/api/check-access", methods=["POST"])
+def check_access():
     d = request.json
     db = get_db()
-    cur = db.cursor()
-    cur.execute(
-        "INSERT INTO Content (title, language, is_premium) VALUES (%s, %s, %s)",
-        (d["title"], d["language"], bool(d["is_premium"]))
-    )
-    db.commit()
+    cur = db.cursor(dictionary=True)
+    cur.execute("SELECT plan_type FROM Users WHERE user_id = %s", (d["user_id"],))
+    user = cur.fetchone()
+    cur.execute("SELECT is_premium FROM Content WHERE content_id = %s", (d["content_id"],))
+    content = cur.fetchone()
     db.close()
-    return jsonify({"status": "Content Added"})
 
-@app.route("/api/content/<int:content_id>", methods=["DELETE"])
-def delete_content(content_id):
-    db = get_db()
-    cur = db.cursor()
-    cur.execute("DELETE FROM Content WHERE content_id = %s", (content_id,))
-    db.commit()
-    db.close()
-    return jsonify({"status": "Content Deleted"})
+    if user and content and user["plan_type"] == "Free" and content["is_premium"]:
+        return jsonify({"error": "Access Denied: Free users cannot watch VIP/Premium content!"}), 403
+    return jsonify({"status": "Allowed"})
 
-# --- WATCHLIST CRUD (Add with Trigger Check & Delete) ---
 @app.route("/api/watch", methods=["POST"])
 def add_watch():
     d = request.json
+    if not d.get("rating"):
+        return jsonify({"error": "Rating is compulsory after watching!"}), 400
     db = get_db()
     cur = db.cursor()
     try:
-        cur.execute(
-            "INSERT INTO Watchlist (user_id, content_id, rating) VALUES (%s, %s, %s)",
-            (d["user_id"], d["content_id"], d["rating"])
-        )
+        cur.execute("""
+            INSERT INTO Watchlist (user_id, content_id, rating)
+            VALUES (%s, %s, %s)
+            ON DUPLICATE KEY UPDATE rating = VALUES(rating)
+        """, (d["user_id"], d["content_id"], int(d["rating"])))
         db.commit()
-        return jsonify({"status": "Saved"})
+        return jsonify({"status": "Watchlist & Rating Saved!"})
     except mysql.connector.Error as err:
         return jsonify({"error": err.msg}), 400
     finally:
@@ -151,7 +163,7 @@ def delete_watch(watch_id):
     cur.execute("DELETE FROM Watchlist WHERE watch_id = %s", (watch_id,))
     db.commit()
     db.close()
-    return jsonify({"status": "Deleted"})
+    return jsonify({"status": "Removed from Watchlist"})
 
 if __name__ == "__main__":
-    app.run(debug=True)
+    app.run(debug=True, port=5001)
