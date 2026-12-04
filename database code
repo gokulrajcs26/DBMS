@@ -1,0 +1,78 @@
+DROP DATABASE IF EXISTS mini_ott_v2;
+CREATE DATABASE mini_ott_v2;
+USE mini_ott_v2;
+
+CREATE TABLE Users (
+    user_id INT AUTO_INCREMENT PRIMARY KEY,
+    name VARCHAR(50) NOT NULL,
+    plan_type ENUM('Free', 'VIP', 'Premium') NOT NULL DEFAULT 'Free'
+);
+
+CREATE TABLE Content (
+    content_id INT AUTO_INCREMENT PRIMARY KEY,
+    title VARCHAR(100) NOT NULL,
+    language VARCHAR(30) NOT NULL,
+    is_premium BOOLEAN NOT NULL DEFAULT FALSE
+);
+
+CREATE TABLE Watchlist (
+    watch_id INT AUTO_INCREMENT PRIMARY KEY,
+    user_id INT NOT NULL,
+    content_id INT NOT NULL,
+    rating INT NOT NULL CHECK (rating BETWEEN 1 AND 5),
+    UNIQUE (user_id, content_id),
+    FOREIGN KEY (user_id) REFERENCES Users(user_id) ON DELETE CASCADE,
+    FOREIGN KEY (content_id) REFERENCES Content(content_id) ON DELETE CASCADE
+);
+
+-- View: Top-Rated Trending Hits
+CREATE VIEW Trending_Hits_View AS
+SELECT c.title, c.language, COUNT(w.watch_id) AS total_views, ROUND(AVG(w.rating), 1) AS avg_rating
+FROM Content c
+INNER JOIN Watchlist w ON c.content_id = w.content_id
+GROUP BY c.content_id, c.title, c.language
+HAVING AVG(w.rating) >= 4.0
+ORDER BY avg_rating DESC, total_views DESC;
+
+-- Stored Procedure: Upgrade User Plan
+DELIMITER //
+CREATE PROCEDURE upgrade_user_plan(IN p_user_id INT, IN p_new_plan VARCHAR(20))
+BEGIN
+    UPDATE Users SET plan_type = p_new_plan WHERE user_id = p_user_id;
+END //
+DELIMITER ;
+
+-- Trigger: Block Free Users from VIP/Premium Content
+DELIMITER //
+CREATE TRIGGER block_free_user_premium
+BEFORE INSERT ON Watchlist
+FOR EACH ROW
+BEGIN
+    DECLARE u_plan VARCHAR(20);
+    DECLARE c_prem BOOLEAN;
+    SELECT plan_type INTO u_plan FROM Users WHERE user_id = NEW.user_id;
+    SELECT is_premium INTO c_prem FROM Content WHERE content_id = NEW.content_id;
+    IF u_plan = 'Free' AND c_prem = TRUE THEN
+        SIGNAL SQLSTATE '45000'
+        SET MESSAGE_TEXT = 'Access Denied: Free users cannot watch VIP/Premium content!';
+    END IF;
+END //
+DELIMITER ;
+
+-- Seed Data
+INSERT INTO Users (name, plan_type) VALUES
+('Aarav', 'Premium'),
+('Diya', 'Free'),
+('Rohan', 'VIP');
+
+INSERT INTO Content (title, language, is_premium) VALUES
+('Kantara', 'Kannada', TRUE),
+('12th Fail', 'Hindi', FALSE),
+('Vikram', 'Tamil', TRUE),
+('IPL Live Final', 'English', TRUE);
+
+INSERT INTO Watchlist (user_id, content_id, rating) VALUES
+(1, 1, 5),
+(1, 2, 3),
+(3, 1, 5),
+(3, 4, 4);
